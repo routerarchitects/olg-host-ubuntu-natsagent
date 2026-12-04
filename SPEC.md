@@ -41,7 +41,7 @@ All shared NATS envelopes, payload schemas, validation, and transport APIs come 
 - **Silent / Expired Components:** Each component's expiry threshold is `2 × component.IntervalSeconds` (defaulting to `240s` before the first report arrives), measured using **local reception time** (`now - receivedAt`).
   - If a component has **never reported** or its last report is **expired**, emit `system["component-<target>"]` (e.g., `component-vyos`) with `status: "fail"` (for mandatory components like `vyos`) or `status: "unknown"` (for optional components) and `reason: "component_unavailable"`, instead of omitting the component or replaying stale `pass` results.
   - If a fresh report is present, emit `system["component-<target>"]` with `status: "pass"` and merge its `network` and `system` checks into `agentcore.HealthPayload`.
-- **Payload Merging:** Combines component `agentcore.HealthPayload` (`network` and component `system` checks) with host `system` checks (`host-disk`, `host-memory`, `jetstream`, `kv`, `host-services`) into `agentcore.HealthPayload`. Key names are deterministic: prefixing is determined by the **configured deployment** (e.g., `len(components) > 1` always prefixes component checks with `<target>.<check>`), never by which components are currently online. The `component-*` key prefix is reserved exclusively for aggregator-generated availability checks. If the merged `HealthEnvelope` exceeds `agentcore`'s effective size limit, **reject/drop the reply and log an error** rather than silently truncating checks.
+- **Payload Merging:** Combines component `agentcore.HealthPayload` (`network` and component `system` checks) with host `system` checks (`host-disk`, `host-memory`, `jetstream`, `kv`, `host-services`) into `agentcore.HealthPayload`. Key names are deterministic: prefixing is determined by the **configured deployment** (e.g., `len(components) > 1` always prefixes component checks with `<target>.<check>`), never by which components are currently online. All host-owned keys (`component-*`, `host-*`, `jetstream`, `kv`) are reserved exclusively for the host aggregator; component checks using reserved keys are rejected/ignored and never overwrite host checks. If the merged `HealthEnvelope` exceeds `agentcore`'s effective size limit, **reject/drop the reply and log an error** rather than silently truncating checks.
 
 ---
 
@@ -53,7 +53,7 @@ $$\text{Sanity} = \text{round}\left(\frac{\text{Passed checks}}{\text{Applicable
 - `fail` / `unknown`: included in denominator, counts as failed.
 - `disabled` / `skipped`: excluded from denominator.
 - If `Applicable == 0`, report `0`.
-- If any mandatory `system` check (host or primary component) fails, cap `Sanity` (e.g., `<= 50`).
+- If any mandatory `system` check (host or any mandatory component, including its `component-<target>` availability check) fails, cap `Sanity` at `50` (`min(rawScore, 50)`).
 
 ---
 
