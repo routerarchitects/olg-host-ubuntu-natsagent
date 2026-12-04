@@ -22,8 +22,8 @@ All shared NATS envelopes, payload schemas, validation, and transport APIs come 
 | --- | --- | --- | --- | --- |
 | `host-disk` | Verify sufficient free space on host filesystems | `syscall.Statfs` on `/` and `/var/log` (or specific mounted host paths when containerized) | `1s` | `pass`: all checked mounts `< 90%` used; `fail`: any mount `>= 90%` used; `unknown`: `Statfs` error |
 | `host-memory` | Verify Ubuntu host is not under critical memory pressure | `/proc/meminfo` (`MemAvailable / MemTotal`) | `1s` | `pass`: `MemAvailable > 10%` of `MemTotal`; `fail`: `MemAvailable <= 10%`; `unknown`: `/proc/meminfo` unreadable |
-| `jetstream` | Verify JetStream API responsiveness | `js.AccountInfo()` | `2s` | `pass`: `AccountInfo` succeeds; `fail`: timeout or JetStream error; `unknown`: JetStream context unavailable |
-| `kv` | Verify desired-config KV bucket accessibility | `kv.Status()` | `2s` | `pass`: `Status()` succeeds; `fail`: bucket missing or timeout; `unknown`: KV handle unavailable |
+| `jetstream` | Verify JetStream API responsiveness | `js.AccountInfo()` | `2s` | `pass`: `AccountInfo` succeeds; `fail`: timeout, JetStream error, or JetStream context unavailable |
+| `kv` | Verify desired-config KV bucket accessibility | `kv.Status()` | `2s` | `pass`: `Status()` succeeds; `fail`: bucket missing, timeout, or KV handle unavailable |
 | `host-services` | Verify critical host systemd units are active | `systemctl is-active` (native) or read-only systemd D-Bus `GetUnit`/`ActiveState` query (containerized) for configured units (e.g., `nats-server`, `ucentral-client`) | `2s` | `pass`: all required units `active`; `fail`: any unit `inactive`/`failed`; `unknown`: D-Bus/`systemctl` unavailable |
 
 ### Deployment Model (`native` vs. `containerized`)
@@ -53,7 +53,7 @@ $$\text{Sanity} = \text{round}\left(\frac{\text{Passed checks}}{\text{Applicable
 - `fail` / `unknown`: included in denominator, counts as failed.
 - `disabled` / `skipped`: excluded from denominator.
 - If `Applicable == 0`, report `0`.
-- If any mandatory `system` check (host or any mandatory component, including its `component-<target>` availability check) fails, cap `Sanity` at `50` (`min(rawScore, 50)`).
+- If any mandatory `system` check (host or any mandatory component, including its `component-<target>` availability check) is `fail` or `unknown`, cap `Sanity` at `50` (`min(rawScore, 50)`).
 
 ---
 
