@@ -26,10 +26,10 @@ All shared NATS envelopes, payload schemas, and transport APIs come from `olg-na
 | `host-services` | Verify critical host systemd units are active | `systemctl is-active` (native) or read-only systemd D-Bus `GetUnit`/`ActiveState` query (containerized) for configured units (e.g., `nats-server`, `ucentral-client`) | `2s` | `pass`: all required units `active`; `fail`: any unit `inactive`/`failed`; `unknown`: D-Bus/`systemctl` unavailable |
 
 ### Deployment Model (`native` vs. `containerized`)
-- **Primary (Recommended): Native systemd service** on the Ubuntu host, which has direct access to host filesystems, `/proc/meminfo`, `systemctl is-active`, and local NATS without exposing host sockets to a container.
+- **Primary (Recommended): Native systemd service** on the Ubuntu host (running as a dedicated non-root user with systemd hardening), giving direct access to host filesystems, `/proc/meminfo`, `systemctl is-active`, and local NATS without exposing host sockets to a container.
 - **Containerized (Optional):** If deployed in a container:
-  - Mount host `/proc` and host rootfs read-only (`/:/hostfs:ro`) for `host-disk` and `host-memory`.
-  - For `host-services`, mount `/run/dbus/system_bus_socket` read-only (`:ro`) and query unit `ActiveState` via D-Bus (`org.freedesktop.systemd1`) using least-privilege read-only calls (avoid mounting `/var/run/docker.sock` or running `--privileged`); if no D-Bus socket is mounted, mark `host-services` as `unknown` with `reason: "dbus_unavailable"`.
+  - Mount `/proc` read-only and mount only the specific filesystem paths/mountpoints required for `Statfs` (avoid mounting the entire host `/` rootfs).
+  - For `host-services`, run the container as an unprivileged non-root UID and rely on D-Bus/polkit policy to permit only read-only unit-state queries (`GetUnit` / `ActiveState`) on `/run/dbus/system_bus_socket` (never rely on `:ro` on the Unix socket for authorization, and avoid `--privileged` or `/var/run/docker.sock`); if D-Bus access is not provided, mark `host-services` as `unknown` with `reason: "dbus_unavailable"`.
 
 ---
 
@@ -41,7 +41,7 @@ All shared NATS envelopes, payload schemas, and transport APIs come from `olg-na
 - **Silent / Expired Components:** Each component's expiry threshold is `2 × component.IntervalSeconds` (defaulting to `240s` before the first report arrives).
   - If a component has **never reported** or its last report is **expired**, emit `system["component.<target>"]` with `status: "fail"` (for mandatory components like `vyos`) or `status: "unknown"` (for optional components) and `reason: "component_unavailable"`, instead of omitting the component or replaying stale `pass` results.
   - If a fresh report is present, emit `system["component.<target>"]` with `status: "pass"` and merge its `network` and `system` checks into `agentcore.HealthPayload`.
-- **Payload Merging:** Combines component `agentcore.HealthPayload` (`network` and component `system` checks, prefixed or namespaced on collision) with host `system` checks into `agentcore.HealthPayload`.
+- **Payload Merging:** Combines component `agentcore.HealthPayload` (`network` and component `system` checks) with host `system` checks (`host-disk`, `host-memory`, `nats`, `jetstream`, `kv`, `host-services`) into `agentcore.HealthPayload`. Key names are deterministic (never conditionally renamed on collision): host checks keep their fixed names, and if multiple components report overlapping check keys, component checks use fixed `<target>.<check>` prefixing.
 
 ---
 
@@ -62,6 +62,6 @@ $$\text{Sanity} = \text{round}\left(\frac{\text{Passed checks}}{\text{Applicable
 - **Default & Dynamic Reporting Interval:** Starts at the OLG-local default of `120s` (2 minutes), and dynamically aligns to the primary component's `HealthEnvelope.IntervalSeconds` (if `>= 60`) so cloud-configured `metrics.health.interval` governs appliance reporting. Set `IntervalSeconds` on the outgoing `health.appliance` envelope.
 - **Single Non-Overlapping Loop:** Run collection, merge, and `PublishHealth` synchronously inside one cancellable loop; never launch overlapping cycles.
 - **Startup Jitter & Initial Grace Window:** Wait a bounded randomized jitter (e.g., `15–25s`) before the first `health.appliance` publish so components like `vyos` (which publish immediately after `0–15s` startup jitter) can deliver their initial report before `component.vyos` is evaluated.
-- **Whole-Cycle Deadline:** Bound each cycle with a `15s` context deadline; individual check failures/timeouts do not abort other checks.
-- **Missed Ticks & Cancellation:** Skip missed ticks (no backlog); on `ctx.Done()`, abort in-flight probes and exit cleanly without publishing partial reports.
+- **Concurrent Collection & Whole-Cycle Deadline:** Execute independent host `system` probes **concurrently** (each bounded by its `1–2s` per-check timeout) within a `15s` whole-cycle deadline (`cycleCtx`). Individual check failures/timeouts do not abort other checks.
+- **Missed Ticks & Cancellation:** Skip missed ticks (no backlog). On **agent shutdown** (`parentCtx.Done()`), abort in-flight probes immediately and exit cleanly without publishing partial reports. If only the `15s` `cycleCtx` deadline expires while running, mark unfinished probes as `unknown` (`reason: "probe_timeout"`) and still publish so an unhealthy appliance is not silenced.
 - **NATS Reconnect:** Drop reports if NATS is disconnected during a tick (no buffering/replay); resume with fresh observations on the next tick.
